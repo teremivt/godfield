@@ -1207,7 +1207,30 @@ function drawCardId(){
   return CARDS[CARDS.length - 1].id;
 }
 /* ================= 自分の状態 ================= */
-var myId = "p" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+/* プレイヤー識別子は端末に保持する。リロード・再入室しても同じIDで
+   前の自分の席・データに復帰し、新しいプレイヤーとして増殖しない。
+   joinedAt も一緒に保持し、短時間（3時間以内）の再入室では入室順
+   （ホスト判定・席順）もそのまま保つ。それ以上空いた場合は新しい
+   入室として扱う（ID自体は同じものを使い続ける） */
+var GF_ID_KEY = "teremi-godfield-id-v1";
+function loadMyIdentity(){
+  try {
+    var raw = localStorage.getItem(GF_ID_KEY);
+    if (raw) {
+      var o = JSON.parse(raw);
+      if (o && typeof o.id === "string" && o.id) {
+        var fresh = o.joinedAt && (Date.now() - o.joinedAt < 3 * 60 * 60 * 1000);
+        return { id: o.id, joinedAt: fresh ? o.joinedAt : 0 };
+      }
+    }
+  } catch (e) {}
+  return { id: "p" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36), joinedAt: 0 };
+}
+var myIdentity = loadMyIdentity();
+var myId = myIdentity.id;
+function saveMyIdentity(){
+  try { localStorage.setItem(GF_ID_KEY, JSON.stringify({ id: myId, joinedAt: joinedAt })); } catch (e) {}
+}
 var myName = "", roomCode = "lobby", joinedAt = 0, inRoom = false; /* 全員が入る固定の共通ロビー */
 var view = null;        /* 最新の公開状態（ホストから配信） */
 var myHandView = [];    /* 自分の手札の見た目（夢で化けた表示含む） {uid, id} */
@@ -1218,7 +1241,7 @@ var bounceTo = null;    /* 弾くの飛ばし先 */
 var pickMode = null;    /* {kind:'cardTarget', uid} | {kind:'miracleTarget', id} | {kind:'bounce'} */
 var trade = null;       /* {mode, locked, targetId, uid, uids, price} locked=カードで開いた取引（そのモード固定） */
 var logOnlyMine = false; /* ログを自分の行＋全体の行だけに絞る（表示のみ） */
-var discardArm = false; /* 捨てる／ささげるの2段階確認（1回目で武装、2回目で実行） */
+
 var offerData = null;   /* 「買う」で提示された神器（買い手本人宛てにだけ届く） {targetId, uid, id} / {targetId, empty} */
 var chatLog = [];
 var sndOn = true;       /* 効果音（自分の画面だけ） */
@@ -1226,8 +1249,7 @@ var AC = null;          /* AudioContext（最初のタップで用意する） *
 var fxPrev = { turnKey: null, myHp: null, wasAlive: false, phase: null, tradeKey: null, apo: null, soleDef: false, wishCount: null, hostId: null }; /* 効果音・バイブの変化検知用 */
 var sessionStats = { games: 0, wins: 0, dmg: 0 }; /* この端末の通算戦績（このページを開いてからのメモリ内のみ。結果画面に出す） */
 var firstHostId = null; /* この対戦で最初に見たホスト（交代の検知用） */
-var defArmKey = "", defArmUntil = 0; /* 致死ダメージを「許す」時の2タップ確認（防御エントリごとに武装する） */
-var endArmKind = null, endArmUntil = 0; /* 終了画面の「もう一戦／ロビーに戻る」の確認状態（対戦が始まったら renderBattle でリセットする） */
+
 var defScrollWanted = false; /* 自分の防御ターンが始まったら、防御パネルを画面内へ寄せる */
 var atkScrollWanted = false; /* 自分の攻撃ターンが始まったら、手札エリアを画面内へ寄せる */
 var restoreTry = null;  /* ホスト交代時の対戦引き継ぎ待ち {since} */
@@ -1870,9 +1892,12 @@ function ensureHost(){
     if (!offline && view && (view.phase === "battle" || view.phase === "ended") && othersPresent && restoreHostState()) return;
     /* ロビー中にホストが交代した場合も、対戦設定と追加済みのCPUを引き継ぐ。
        まっさらな初期設定で作り直すと、前のホストが決めた設定が消え、
-       追加したCPUも全員いなくなってしまう */
+       追加したCPUも全員いなくなってしまう。
+       ただし自分以外に誰も残っていない時は、前のルームの残り状態なので
+       引き継がない（誰もいなくなったルームは壊して、まっさらに始める） */
     var inheritCfg = { mode: "solo", gfLimit: 100 };
-    if (view && view.phase === "lobby") {
+    var othersInRoom = rosterList().some(function(r){ return r.id !== myId; });
+    if (view && view.phase === "lobby" && othersInRoom) {
       if (view.config) inheritCfg = clone(view.config);
       if (!cpuList.length) {
         view.players.forEach(function(p){
@@ -3658,7 +3683,7 @@ function afterState(){
   /* 取引パネルは自分の攻撃ターン専用。ターンが移った／防御フェーズに入った
      後も開いたままだと、押してもホスト側で無言で弾かれるだけになり
      「壊れている」ように見えるので、ターンが終わったら閉じる */
-  if (trade && !isMyAttackTurn()) { trade = null; offerData = null; discardArm = false; }
+  if (trade && !isMyAttackTurn()) { trade = null; offerData = null; }
   /* 選んでいた対象が昇天したり（守護神の反撃など）して無効になっていたら外す。
      残したまま決定すると、ホストに「対象が正しく選ばれていない」で弾かれる */
   if (sel.targetId) {
@@ -3989,13 +4014,6 @@ function renderBattle(host){
   wb2.hidden = !(ended && !host);
   wb2.textContent = wishOn ? "もう一戦希望中（取り消す）" : "もう一戦したい";
   wb2.classList.toggle("primary", wishOn);
-  /* 終了画面を離れたら、2タップ確認の武装と文言を元に戻す（武装したまま
-     次の対戦の終了画面で「本当に…？」と出てしまわないように） */
-  if (!ended && endArmKind) {
-    endArmKind = null; endArmUntil = 0;
-    $("rematchBtn").textContent = "もう一戦";
-    $("backLobbyBtn").textContent = "ロビーに戻る";
-  }
   /* 勝利帯（ピンクの全幅帯＋勝者名プレート）と中央の「戦いを終わる」ボタン。
      昇天看板の流れが終わるまでは出さず、押されるまで残る（全員の画面に出る） */
   var wbEl = $("winBand"), ecEl = $("endCenter");
@@ -4352,15 +4370,8 @@ function renderDefPanel(){
   var hasWall = hasWallCard || (me.learned && me.learned.indexOf("m_kabe") >= 0);
   var wallCost = hasWall ? myMiracleCost(CARDMAP.m_kabe) : 0;
   var bounceName = bounceTo ? (view.players.find(function(x){ return x.id === bounceTo; }) || {}).name : null;
-  /* このまま「許す」と昇天が確定する時だけ、「許す」を2タップ確認にする。
-     予報に「昇天する！」と出ていても、焦って1タップで押してしまう事故を防ぐ。
-     跳ね返し・止める・所持効果で0ダメージになる時と、太陽のお守りで
-     復活できる時は通常どおり1タップでよい。武装は防御エントリごとに持つ */
-  var armKey = pend.atkId + "|" + (entry.since || pend.since || "");
-  if (defArmKey !== armKey) { defArmKey = armKey; defArmUntil = 0; }
-  var lethalForgive = !hasReflect && !hasStop && !passReflect && !passBounce && !hasAmulet &&
-    ((pend.attr === "闇" && !hasCurtain && perHit > 0) || (expectedDmg > 0 && me.hp - expectedDmg <= 0));
-  var forgiveArmed = lethalForgive && Date.now() < defArmUntil;
+  /* 「許す」は昇天が確定する時でも1回押しで即実行（確認は挟まない）。
+     どれだけ受けるかは上のダメージ予報で常に見えている */
   /* ＜壁＞は無属性の攻撃にしか効かない。属性つき攻撃やMP不足の時は押せない */
   var wallBtnHtml = hasWall ? '<button class="mirabtn" id="wallBtn"' + (me.mp < wallCost || pend.attr != null ? " disabled" : "") + ">＜壁＞で応じる（MP" + wallCost + "）</button>" : "";
   /* 本家仕様：選んだ防御カード自体に「跳ね返す」「弾く」効果がある時だけ、
@@ -4375,7 +4386,7 @@ function renderDefPanel(){
   }
   var actionsHtml = specialAct ?
     '<div class="actions"><button class="specialbtn ' + specialAct.cls + '" id="specialBtn"' + (specialAct.needBounce && !bounceTo ? " disabled" : "") + ">" + specialAct.label + "</button>" + wallBtnHtml + "</div>" :
-    '<div class="actions"><button class="' + (forgiveArmed ? "danger" : "primary") + ' big" id="forgiveBtn">' + (forgiveArmed ? "本当に許す？（昇天します）" : "許す") + '</button>' +
+    '<div class="actions"><button class="primary big" id="forgiveBtn">許す</button>' +
     '<button class="blue" id="defendBtn"' + ((hasBounce && !bounceTo) || !defSel.length ? " disabled" : "") + ">応じる" + (defSel.length ? "（守" + defSum + "）" : "") + "</button>" + wallBtnHtml + "</div>";
   panel.hidden = false;
   /* 本家形式：攻撃の内容は上の提示カードに出ているので、ここは
@@ -4390,17 +4401,6 @@ function renderDefPanel(){
   if (fbEl0) fbEl0.addEventListener("click", function(){
     var fb = $("forgiveBtn"), db2 = $("defendBtn");
     if (fb.disabled) return;
-    /* 致死ダメージをそのまま受ける時は、1回目で武装だけして確認させる
-       （3秒で解除。防御エントリが変われば上の armKey で自動で解ける） */
-    if (lethalForgive && Date.now() >= defArmUntil) {
-      defArmUntil = Date.now() + 3000;
-      render();
-      setTimeout(function(){
-        if (Date.now() >= defArmUntil) { defArmUntil = 0; if (myDefenseEntry()) render(); }
-      }, 3100);
-      return;
-    }
-    defArmUntil = 0;
     fb.disabled = true; if (db2) db2.disabled = true;
     defSel = []; bounceTo = null;
     sendAct({ kind: "forgive" });
@@ -4929,7 +4929,7 @@ function statBarHtml(s){
    破棄したことをホストにも伝える（解放が残ったままにならないように） */
 function closeTrade(){
   if (trade && trade.mode === "buy" && offerData && offerData.uid) sendAct({ kind: "buyPass" });
-  trade = null; offerData = null; discardArm = false;
+  trade = null; offerData = null;
 }
 function renderTradePanel(){
   /* 両替・買う・売るのカードで開いた取引は、手札下のパネルではなく
@@ -4968,8 +4968,8 @@ function renderTradePanel(){
         var on = (trade.uids || []).indexOf(inst.uid) >= 0;
         return '<button class="chipbtn' + (on ? " sel" : "") + '" data-tdisc="' + inst.uid + '"' + (dis ? " disabled" : "") + '>' + iconImg(d, "chipicon") + '<span style="color:' + attrColor(d.attr) + '">' + esc(d.name) + "</span></button>";
       }).join("") + "</div>" +
-      '<div class="actions"><button class="' + (discardArm ? "danger" : "primary") + '" id="discardGo"' + (!(trade.uids && trade.uids.length) ? " disabled" : "") + ">" +
-        (discardArm ? "本当に" + (apo ? "ささげる" : "捨てる") + "？（これでターンが終わります）" : (apo ? "ささげる" : "捨てる")) + "</button></div>";
+      '<div class="actions"><button class="primary" id="discardGo"' + (!(trade.uids && trade.uids.length) ? " disabled" : "") + ">" +
+        (apo ? "ささげる" : "捨てる") + "</button></div>";
   } else if (trade.mode === "buy") {
     var others = view.players.filter(function(p){ return p.alive && p.id !== myId; });
     var offer = (offerData && trade.targetId && offerData.targetId === trade.targetId) ? offerData : null;
@@ -5048,7 +5048,7 @@ function renderTradePanel(){
   }
   panel.innerHTML = tabs + body;
   panel.querySelectorAll("[data-tmode]").forEach(function(b){
-    b.addEventListener("click", function(){ trade.mode = b.getAttribute("data-tmode"); trade.uid = null; trade.targetId = null; discardArm = false; render(); });
+    b.addEventListener("click", function(){ trade.mode = b.getAttribute("data-tmode"); trade.uid = null; trade.targetId = null; render(); });
   });
   $("tradeClose").addEventListener("click", function(){ closeTrade(); render(); });
   panel.querySelectorAll("[data-tdisc]").forEach(function(b){
@@ -5057,7 +5057,6 @@ function renderTradePanel(){
       trade.uids = trade.uids || [];
       var i = trade.uids.indexOf(u);
       if (i >= 0) trade.uids.splice(i, 1); else trade.uids.push(u);
-      discardArm = false; /* 選び直したら確認をやり直す */
       render();
     });
   });
@@ -5093,8 +5092,6 @@ function renderTradePanel(){
   });
   var dg = $("discardGo");
   if (dg) dg.addEventListener("click", function(){
-    if (!discardArm) { discardArm = true; render(); return; } /* 誤タップ防止の2段階確認 */
-    discardArm = false;
     var a = { kind: "discard", uids: (trade.uids || []).slice() };
     trade = null;
     playSe("cancel-item");
@@ -5196,9 +5193,15 @@ function normName(s){ return String(s == null ? "" : s).replace(/[\s　]+/g, " "
 /* かぶり判定用キー：空白を全部取り除いて比べる（「てれ み」と「てれみ」を同じとみなす） */
 function nameKey(s){ return normName(s).replace(/ /g, ""); }
 function joinRoom(){
+  if (inRoom) return; /* 二重入室で自分が増殖しないようにする */
   var name = normName($("nameInput").value);
   if (!name) { $("nameInput").focus(); return; }
-  myName = name.slice(0, 100); joinedAt = Date.now();
+  myName = name.slice(0, 100);
+  /* 端末に残っている入室時刻が新しければそれを使う（リロードしても
+     同じ席・同じ入室順で復帰する）。無ければ今を入室時刻にする */
+  joinedAt = myIdentity.joinedAt || Date.now();
+  myIdentity.joinedAt = joinedAt;
+  saveMyIdentity();
   inRoom = true; T = topics(roomCode);
   $("joinView").hidden = true;
   $("roomView").hidden = false;
@@ -5206,8 +5209,19 @@ function joinRoom(){
   connectMqtt();
   render();
 }
+/* 誰もいなくなったルームは壊す：自分が最後の1人として退室する時は、
+   ブローカーに残っている部屋の状態（公開状態と引き継ぎ用スナップ
+   ショット）を消してから出る。次に来た人が終わったはずの対戦や
+   設定を引き継いだりしないようにするため */
+function destroyRoomIfLast(){
+  if (offline || !T || !client) return;
+  var others = rosterList().filter(function(p){ return p.id !== myId; });
+  if (others.length) return;
+  publishRaw(T.state, "", true);
+  publishRaw(T.full, "", true);
+}
 function leaveRoom(){
-  if (client) { publishRaw(T.pres + myId, "", true); try { client.end(true); } catch (e) {} }
+  if (client) { destroyRoomIfLast(); publishRaw(T.pres + myId, "", true); try { client.end(true); } catch (e) {} }
   inRoom = false; view = null; H = null; cpuList = []; presence = {}; myHandView = []; chatLog = []; lastChatLen = 0; offerData = null; lastRosterSig = ""; prevRosterCount = null;
   updateWakeLock();
   restoreTry = null; lastRestoreNonce = ""; firstHostId = null; fxPrev = { turnKey: null, myHp: null, wasAlive: false, phase: null, tradeKey: null, apo: null, soleDef: false, wishCount: null, hostId: null };
@@ -5217,7 +5231,6 @@ function leaveRoom(){
   $("roomView").hidden = true;
   $("leaveBtn").hidden = true;
   $("leaveBtn").textContent = "退室する";
-  leaveArmUntil = 0;
   $("mePill").hidden = true;
   setConn(false, "未接続");
   updateTitle();
@@ -5238,16 +5251,8 @@ document.addEventListener("pointerdown", function(){ ensureAudio(); });
 document.addEventListener("keydown", function(){ ensureAudio(); });
 $("joinBtn").addEventListener("click", joinRoom);
 $("nameInput").addEventListener("keydown", function(e){ if (e.key === "Enter" && !e.isComposing) joinRoom(); });
-/* 退室は対戦中だと自動進行に回ってしまうので、誤タップ防止に2タップ確認にする */
-var leaveArmUntil = 0;
-$("leaveBtn").addEventListener("click", function(){
-  if (Date.now() < leaveArmUntil) { leaveArmUntil = 0; $("leaveBtn").textContent = "退室する"; leaveRoom(); return; }
-  leaveArmUntil = Date.now() + 3000;
-  $("leaveBtn").textContent = "本当に退室する？";
-  setTimeout(function(){
-    if (Date.now() >= leaveArmUntil) { leaveArmUntil = 0; $("leaveBtn").textContent = "退室する"; }
-  }, 3100);
-});
+/* 退室は1回押しで即実行（確認は挟まない） */
+$("leaveBtn").addEventListener("click", function(){ leaveRoom(); });
 $("addCpuBtn").addEventListener("click", function(){ sendAct({ kind: "addCpu" }); });
 $("startBtn").addEventListener("click", function(){ sendAct({ kind: "start" }); });
 $("backLobbyBtn").addEventListener("click", function(){ sendAct({ kind: "backLobby" }); });
@@ -5257,14 +5262,6 @@ $("wishBtn").addEventListener("click", function(){
   var on = !(view && view.wish && view.wish[myId]);
   sendAct({ kind: "wish", on: on });
 });
-/* 対戦の途中でうっかりリロード／タブを閉じると、無言で抜けた扱いになり
-   30秒後に自動で「許す／祈る」へ回ってしまう。本人が参加中で生きている
-   時だけ、離れる前にブラウザの確認を出す（ロビー・観戦・昇天後は出さない） */
-window.addEventListener("beforeunload", function(e){
-  if (!inRoom || !view || view.phase !== "battle") return;
-  var me = meInView();
-  if (me && me.alive) { e.preventDefault(); e.returnValue = ""; }
-});
 $("miracleBtn").addEventListener("click", function(){
   var p = $("miraPanel");
   p.hidden = !p.hidden;
@@ -5272,18 +5269,8 @@ $("miracleBtn").addEventListener("click", function(){
 });
 /* フィールドの何もない空間タップで進める（本家の仕様） */
 $("fieldTap").addEventListener("click", function(){ proceedTap(); });
-/* ステージ左上の「←」：退室（誤タップ防止に2タップ確認。上の「退室する」と同じ扱い） */
-var stageBackArmUntil = 0;
-$("stageBack").addEventListener("click", function(){
-  if (Date.now() < stageBackArmUntil) {
-    stageBackArmUntil = 0; $("stageBack").textContent = "←"; leaveRoom(); return;
-  }
-  stageBackArmUntil = Date.now() + 3000;
-  $("stageBack").textContent = "退室？";
-  setTimeout(function(){
-    if (Date.now() >= stageBackArmUntil) { stageBackArmUntil = 0; $("stageBack").textContent = "←"; }
-  }, 3100);
-});
+/* ステージ左上の「←」：退室（上の「退室する」と同じく1回押しで即実行） */
+$("stageBack").addEventListener("click", function(){ leaveRoom(); });
 /* 音量（最下部バーのセグメント）。クリックした位置までの本数が音量になる */
 function renderVol(){
   /* 対戦画面とタイトル画面、両方の音量バーを同じ状態にそろえる */
@@ -5512,7 +5499,7 @@ document.addEventListener("keydown", function(e){
 });
 /* Enterで「決定／応じる」：カードをキーで選んだ流れのまま、最後の確定も
    キーボードで完結できるようにする。対象は攻撃ターンの「決定」と防御の
-   「応じる」だけ（「許す」は致死時の2タップ確認があるので含めない）。
+   「応じる」だけ（「許す」は含めない）。
    入力欄・変換中・ボタンにフォーカスがある時（標準のクリックと二重になる）
    は何もしない */
 document.addEventListener("keydown", function(e){
